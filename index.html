@@ -390,6 +390,12 @@ form { display: flex; flex-direction: column; gap: 14px; }
   display: flex; flex-direction: column; gap: 14px;
 }
 .sheet-title { font: 400 20px/1.2 var(--display); color: var(--ink); letter-spacing: 0; }
+.sheet { max-height: 88vh; overflow-y: auto; }
+.share { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
+.share-text { margin: 0; font-size: 14px; color: var(--muted); }
+.share-code { margin: 0; font: 400 22px/1.3 var(--display); letter-spacing: .06em; -webkit-user-select: all; user-select: all; overflow-wrap: anywhere; }
+.share-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.share input { width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); text-transform: uppercase; }
 .skin-btn {
   flex: none; display: flex; align-items: center; gap: 7px; padding: 9px 14px 9px 10px;
   border: 0; border-radius: 999px; background: var(--surface); color: var(--ink);
@@ -424,7 +430,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
         <p class="sub" id="count"></p>
       </div>
     </div>
-    <button class="skin-btn" id="open-sheet" type="button"><span class="skin-dot" aria-hidden="true"></span>색감</button>
+    <button class="skin-btn" id="open-sheet" type="button"><span class="skin-dot" aria-hidden="true"></span>설정</button>
   </div>
   <input class="search" id="search" type="search" placeholder="메뉴나 재료로 찾기" autocomplete="off" aria-label="메뉴나 재료로 찾기">
   <div class="chips" id="chips" role="group" aria-label="단계로 거르기"></div>
@@ -499,10 +505,11 @@ form { display: flex; flex-direction: column; gap: 14px; }
 <div class="sheet-back" id="sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
     <div class="bar">
-      <h2 class="sheet-title" id="sheet-title">색감 고르기</h2>
+      <h2 class="sheet-title" id="sheet-title">색감</h2>
       <button class="link" id="sheet-close" type="button">닫기</button>
     </div>
     <div class="skin-list" id="skins"></div>
+    <div class="share" id="share" hidden></div>
   </div>
 </div>
 
@@ -524,7 +531,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
   var BOWL = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12h17a8.5 8.5 0 0 1-17 0Z"/><path d="M9.5 4.5c-.8 1 .8 2 0 3.2M14 4.5c-.8 1 .8 2 0 3.2"/></svg>';
 
   var state = { items: [], loaded: false, slow: false, failed: false, volatile: false, mode: "wait", filter: "전체", q: "", view: "list", currentId: null, editingId: null };
-  var col = null, dbRef = null, idb = null;
+  var col = null, photoRef = null, unsub = null, idb = null, fs = null, family = "";
 
   function $(id) { return document.getElementById(id); }
   function h(tag, attrs) {
@@ -609,7 +616,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     }
     var p;
     try { p = openIdb(); } catch (e) { p = Promise.reject(e); }
-    p.then(function (d) {
+    return p.then(function (d) {
       idb = d;
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (e) {}
       return tx("menus", "readonly", function (s) { return s.getAll(); });
@@ -619,38 +626,156 @@ form { display: flex; flex-direction: column; gap: 14px; }
     var i = state.items.findIndex(function (x) { return x.id === it.id; });
     if (i >= 0) state.items[i] = it; else state.items.push(it);
   }
-  function startStore() {
-    var slowTimer = setTimeout(function () { if (!state.loaded) { state.slow = true; render(); } }, 10000);
-    var use = window.claude && typeof window.claude.use === "function" ? window.claude.use("db") : Promise.resolve(null);
-    Promise.resolve(use).catch(function () { return null; }).then(function (db) {
-      if (!db) { clearTimeout(slowTimer); useLocal(); return; }
-      state.mode = "db";
-      dbRef = db;
-      col = db.collection("menus");
-      col.onSnapshot(function (snap) {
-        state.items = snap.docs.map(function (d) { return normalize(d.id, d.data()); });
-        state.loaded = true;
-        if (!snap.metadata.fromCache) { clearTimeout(slowTimer); state.slow = false; }
-        render();
-      }, function () {
-        clearTimeout(slowTimer); state.loaded = true; state.failed = true; render();
-      });
+  // 인터넷 저장소(Claude 계정 또는 Firebase)의 메뉴 목록을 실시간으로 받아 온다.
+  var slowTimer = null;
+  function subscribe() {
+    clearTimeout(slowTimer);
+    state.loaded = false; state.failed = false; state.slow = false;
+    slowTimer = setTimeout(function () { if (!state.loaded) { state.slow = true; render(); } }, 10000);
+    unsub = col.onSnapshot(function (snap) {
+      state.items = snap.docs.map(function (d) { return normalize(d.id, d.data()); });
+      state.loaded = true;
+      if (!snap.metadata.fromCache) { clearTimeout(slowTimer); state.slow = false; }
+      render();
+    }, function () {
+      clearTimeout(slowTimer); state.loaded = true; state.failed = true; render();
     });
   }
+  function startStore() {
+    slowTimer = setTimeout(function () { if (!state.loaded) { state.slow = true; render(); } }, 10000);
+    var use = window.claude && typeof window.claude.use === "function" ? window.claude.use("db") : Promise.resolve(null);
+    Promise.resolve(use).catch(function () { return null; }).then(function (db) {
+      if (!db) { clearTimeout(slowTimer); useLocal().then(startCloud); return; }
+      state.mode = "db";
+      col = db.collection("menus");
+      photoRef = function (id) { return db.doc("photos/" + id); };
+      subscribe();
+    });
+  }
+
+  /* ---------- 가족과 같이 쓰기 (Firebase) ---------- */
+  // firebase-config.js에 설정이 있을 때만 켜진다. 같은 가족 코드를 넣은 기기끼리 같은 목록을 보고 고친다.
+  var FB = "https://www.gstatic.com/firebasejs/10.12.2/";
+  var cloud = { cfg: false, busy: false };
+  function loadScript(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement("script");
+      s.src = src; s.onload = function () { res(); }; s.onerror = function () { rej(new Error(src)); };
+      document.head.append(s);
+    });
+  }
+  function hasConfig() { var c = window.FIREBASE_CONFIG; return !!(c && c.apiKey && c.projectId); }
+  function ensureFirebase() {
+    if (fs) return Promise.resolve();
+    if (!hasConfig()) return Promise.reject(new Error("config"));
+    return loadScript(FB + "firebase-app-compat.js").then(function () { return loadScript(FB + "firebase-firestore-compat.js"); }).then(function () {
+      var fb = window.firebase;
+      if (!fb.apps.length) fb.initializeApp(window.FIREBASE_CONFIG);
+      var store = fb.firestore();
+      return store.enablePersistence({ synchronizeTabs: true }).catch(function () {}).then(function () { fs = store; });
+    });
+  }
+  function startCloud() {
+    return loadScript("firebase-config.js").catch(function () {}).then(function () {
+      cloud.cfg = hasConfig();
+      var code = recall("baby-menu-family");
+      if (cloud.cfg && code) return joinFamily(code, false).catch(function () { toast("같이 쓰는 메뉴에 연결하지 못했어요."); });
+    });
+  }
+  function joinFamily(code, upload) {
+    return ensureFirebase().then(function () {
+      var mine = state.mode === "local" ? state.items.slice() : [];
+      var base = "families/" + code;
+      if (unsub) { unsub(); unsub = null; }
+      photoCache = {}; photoNow = {};
+      state.mode = "cloud"; family = code; state.items = [];
+      col = fs.collection(base + "/menus");
+      photoRef = function (id) { return fs.doc(base + "/photos/" + id); };
+      remember("baby-menu-family", code);
+      subscribe(); render(); renderShare();
+      if (!upload || !mine.length || !idb) return 0;
+      // 이 기기에 적어 둔 메뉴를 같이 쓰는 목록으로 올린다.
+      return mine.reduce(function (p, it) {
+        return p.then(function () {
+          return (it.thumb ? tx("photos", "readonly", function (s) { return s.get(it.id); }) : Promise.resolve(""))
+            .then(function (full) { return okImg(full) ? photoRef(it.id).set({ data: full }) : null; })
+            .then(function () { return col.doc(it.id).set(body(it)); });
+        });
+      }, Promise.resolve()).then(function () { return mine.length; });
+    });
+  }
+  function leaveFamily() {
+    if (unsub) { unsub(); unsub = null; }
+    clearTimeout(slowTimer);
+    col = null; photoRef = null; family = ""; photoCache = {}; photoNow = {};
+    try { localStorage.removeItem("baby-menu-family"); } catch (e) {}
+    state.slow = false; state.failed = false;
+    return useLocal();
+  }
+  function newCode() {
+    var abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", buf = new Uint8Array(12), out = "", i;
+    window.crypto.getRandomValues(buf);
+    for (i = 0; i < 12; i++) out += (i && i % 4 === 0 ? "-" : "") + abc[buf[i] % abc.length];
+    return out;
+  }
+  function renderShare() {
+    var box = $("share");
+    if (state.mode !== "local" && state.mode !== "cloud") { box.hidden = true; return; }
+    box.hidden = false;
+    var kids = [h("h2", { class: "sheet-title", text: "가족과 같이 쓰기" })];
+    if (state.mode === "cloud") {
+      kids.push(
+        h("p", { class: "share-text", text: "이 코드를 넣은 사람끼리 같은 메뉴를 보고 고쳐요." }),
+        h("p", { class: "share-code", text: family }),
+        h("div", { class: "share-row" },
+          h("button", { class: "btn", type: "button", text: "코드 복사", onclick: function () {
+            var no = function () { toast("코드를 길게 눌러 복사해 주세요."); };
+            try { navigator.clipboard.writeText(family).then(function () { toast("코드를 복사했어요"); }, no); } catch (e) { no(); }
+          } }),
+          h("button", { class: "btn plain", type: "button", text: "그만 같이 쓰기", onclick: function () {
+            leaveFamily().then(function () { renderShare(); toast("이 기기의 메뉴로 돌아왔어요"); });
+          } })));
+    } else if (!cloud.cfg) {
+      kids.push(h("p", { class: "share-text", text: "아직 준비 전이에요. Firebase 설정을 넣으면 여기서 켤 수 있어요." }));
+    } else {
+      var input = h("input", { id: "family-code", type: "text", placeholder: "가족 코드", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", "aria-label": "가족 코드" });
+      var err = h("p", { class: "err", hidden: true });
+      var go = h("button", { class: "btn", type: "button", text: "같이 쓰기 시작", onclick: function () {
+        var code = input.value.toUpperCase().replace(/\s+/g, "");
+        if (!/^[A-Z0-9-]{8,40}$/.test(code)) { err.textContent = "가족 코드는 영문과 숫자로 8자 이상이어야 해요."; err.hidden = false; return; }
+        if (cloud.busy) return;
+        cloud.busy = true; go.disabled = true; err.hidden = true;
+        joinFamily(code, true).then(function (n) {
+          cloud.busy = false;
+          toast(n ? "이 기기의 메뉴 " + n + "개를 같이 올렸어요" : "같이 쓰기를 시작했어요");
+        }, function () {
+          cloud.busy = false; go.disabled = false;
+          err.textContent = "연결하지 못했어요. 인터넷 연결을 확인해 주세요."; err.hidden = false;
+        });
+      } });
+      kids.push(
+        h("p", { class: "share-text", text: "같은 가족 코드를 넣은 사람끼리 메뉴를 같이 보고 고칠 수 있어요. 처음이면 새 코드를 만들어 상대방에게 알려 주세요." }),
+        input, err,
+        h("div", { class: "share-row" },
+          h("button", { class: "btn plain", type: "button", text: "새 코드 만들기", onclick: function () { input.value = newCode(); err.hidden = true; } }),
+          go));
+    }
+    box.replaceChildren.apply(box, kids);
+  }
   function saveItem(it) {
-    if (state.mode === "db") return col.doc(it.id).set(body(it));
+    if (col) return col.doc(it.id).set(body(it));
     if (!idb) { putLocal(it); return Promise.resolve(); }
     var row = body(it); row.id = it.id;
     return tx("menus", "readwrite", function (s) { return s.put(row); }).then(function () { putLocal(it); });
   }
   function removeItem(id) {
-    if (state.mode === "db") return col.doc(id).delete();
+    if (col) return col.doc(id).delete();
     function drop() { state.items = state.items.filter(function (x) { return x.id !== id; }); }
     if (!idb) { drop(); return Promise.resolve(); }
     return tx("menus", "readwrite", function (s) { return s.delete(id); }).then(drop);
   }
   function newId() {
-    if (state.mode === "db") return col.doc().id;
+    if (col) return col.doc().id;
     return "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   }
 
@@ -659,20 +784,20 @@ form { display: flex; flex-direction: column; gap: 14px; }
   var photoCache = {}, photoNow = {};
   function savePhoto(id, data) {
     photoNow[id] = data; photoCache[id] = Promise.resolve(data);
-    if (state.mode === "db") return dbRef.doc("photos/" + id).set({ data: data });
+    if (col) return photoRef(id).set({ data: data });
     if (!idb) return Promise.resolve();
     return tx("photos", "readwrite", function (s) { return s.put(data, id); });
   }
   function removePhoto(id) {
     photoNow[id] = ""; photoCache[id] = Promise.resolve("");
-    if (state.mode === "db") return dbRef.doc("photos/" + id).delete();
+    if (col) return photoRef(id).delete();
     if (!idb) return Promise.resolve();
     return tx("photos", "readwrite", function (s) { return s.delete(id); });
   }
   function loadPhoto(id) {
     if (photoCache[id]) return photoCache[id];
     var p;
-    if (state.mode === "db") p = dbRef.doc("photos/" + id).get().then(function (s) { var d = s.exists ? s.data() : null; return d && okImg(d.data) ? d.data : ""; });
+    if (col) p = photoRef(id).get().then(function (s) { var d = s.exists ? s.data() : null; return d && okImg(d.data) ? d.data : ""; });
     else if (idb) p = tx("photos", "readonly", function (s) { return s.get(id); }).then(function (v) { return okImg(v) ? v : ""; });
     else p = Promise.resolve(photoNow[id] || "");
     p = p.then(function (d) { photoNow[id] = d; return d; }, function () { delete photoCache[id]; return ""; });
@@ -822,6 +947,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     }
     if (state.mode === "local") { note.textContent = state.volatile ? "이 브라우저에는 저장할 수 없어요. 화면을 닫으면 사라져요." : "메뉴는 이 기기에 저장돼요."; note.hidden = false; }
     else if (state.slow) { note.textContent = "연결이 느려요. 보이는 내용이 최신이 아닐 수 있어요."; note.hidden = false; }
+    else if (state.mode === "cloud") { note.textContent = "가족과 같이 쓰는 중이에요."; note.hidden = false; }
   }
   function toggleFav(id) {
     var it = find(id); if (!it) return;
@@ -1003,7 +1129,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
         h("span", { class: "dot", style: "background:" + s.dot }), h("span", { text: s.name }));
     }));
   }
-  function setSheet(open) { $("sheet").hidden = !open; if (open) renderSkins(); }
+  function setSheet(open) { $("sheet").hidden = !open; if (open) { renderSkins(); renderShare(); } }
   applySkin();
   if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener("change", applySkin);
   if (window.MutationObserver) new MutationObserver(applySkin).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
