@@ -390,6 +390,15 @@ form { display: flex; flex-direction: column; gap: 14px; }
   display: flex; flex-direction: column; gap: 14px;
 }
 .sheet-title { font: 400 20px/1.2 var(--display); color: var(--ink); letter-spacing: 0; }
+.bulk-link { align-self: center; background: none; border: 0; padding: 4px 8px; color: var(--accent-text, var(--accent)); font-weight: 600; font-size: 14px; }
+.field textarea.imp-text { height: 220px; overflow: auto; }
+.imp-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.imp-list li { display: flex; flex-direction: column; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.imp-list li:first-child { border-top: 0; }
+.imp-list strong { font-weight: 600; }
+.imp-list span { font-size: 13px; color: var(--muted); }
+.imp-list li.dup strong { color: var(--muted); text-decoration: line-through; }
+#view-import.wrap { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 28px); }
 .sheet { max-height: 88vh; overflow-y: auto; }
 .share { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
 .share-text { margin: 0; font-size: 14px; color: var(--muted); }
@@ -461,6 +470,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     <span class="bar-spacer"></span>
   </div>
   <form id="form" novalidate>
+    <button class="bulk-link" id="open-import" type="button" hidden>적어 둔 레시피가 여러 개라면 한꺼번에 붙여넣기 ›</button>
     <div class="photo-tile">
       <img class="preview" id="f-preview" alt="고른 사진 미리보기" hidden>
       <label class="photo-add" for="f-photo" id="f-photo-pick">
@@ -500,6 +510,30 @@ form { display: flex; flex-direction: column; gap: 14px; }
     <button class="del-link" id="f-delete" type="button" hidden>이 메뉴 삭제</button>
     <div class="savebar"><button class="save" id="f-save" type="submit">저장</button></div>
   </form>
+</main>
+
+<main class="wrap" id="view-import" hidden>
+  <div class="bar">
+    <button class="link" id="imp-cancel" type="button">‹ 취소</button>
+    <h1 class="form-title">한꺼번에 붙여넣기</h1>
+    <span class="bar-spacer"></span>
+  </div>
+  <div class="field">
+    <label for="imp-text">레시피 글</label>
+    <small>메뉴마다 첫 줄은 이름, 둘째 줄은 재료(쉼표로 구분), 그다음 줄은 만드는 법으로 읽어요. 메뉴 사이는 번호나 빈 줄로 나눠 주세요.</small>
+    <textarea class="imp-text" id="imp-text" placeholder="1. 치즈 계란말이&#10;계란 3개, 우유 2T, 치즈 1장&#10;계란물을 얇게 부치면서 치즈를 넣고 말아주세요.&#10;&#10;2. 달콤 두부구이&#10;두부 1모, 간장 2T&#10;두부를 노릇하게 구워주세요."></textarea>
+  </div>
+  <div class="field">
+    <span class="flabel" id="imp-stage-label">단계</span>
+    <div class="stage-row" id="imp-stage" role="group" aria-labelledby="imp-stage-label"></div>
+    <small>붙여넣는 메뉴 모두 이 단계로 저장돼요. 나중에 메뉴마다 바꿀 수 있어요.</small>
+  </div>
+  <div class="field" id="imp-preview" hidden>
+    <span class="flabel" id="imp-count"></span>
+    <ul class="imp-list" id="imp-list"></ul>
+  </div>
+  <p class="err" id="imp-err" hidden></p>
+  <div class="savebar"><button class="save" id="imp-save" type="button" disabled>메뉴 추가</button></div>
 </main>
 
 <div class="sheet-back" id="sheet" hidden>
@@ -635,7 +669,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     unsub = col.onSnapshot(function (snap) {
       state.items = snap.docs.map(function (d) { return normalize(d.id, d.data()); });
       state.loaded = true;
-      if (!snap.metadata.fromCache) { clearTimeout(slowTimer); state.slow = false; }
+      if (!snap.metadata.fromCache) { clearTimeout(slowTimer); state.slow = false; seedPack(); }
       render();
     }, function () {
       clearTimeout(slowTimer); state.loaded = true; state.failed = true; render();
@@ -645,7 +679,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     slowTimer = setTimeout(function () { if (!state.loaded) { state.slow = true; render(); } }, 10000);
     var use = window.claude && typeof window.claude.use === "function" ? window.claude.use("db") : Promise.resolve(null);
     Promise.resolve(use).catch(function () { return null; }).then(function (db) {
-      if (!db) { clearTimeout(slowTimer); useLocal().then(startCloud); return; }
+      if (!db) { clearTimeout(slowTimer); useLocal().then(startCloud).then(function () { if (state.mode === "local") seedPack(); }); return; }
       state.mode = "db";
       col = db.collection("menus");
       photoRef = function (id) { return db.doc("photos/" + id); };
@@ -852,11 +886,14 @@ form { display: flex; flex-direction: column; gap: 14px; }
     $("view-list").hidden = view !== "list";
     $("view-detail").hidden = view !== "detail";
     $("view-form").hidden = view !== "form";
+    $("view-import").hidden = view !== "import";
+    importOpen = view === "import";
     setWake(view === "detail");
     window.scrollTo(0, 0);
     render();
   }
-  function hashFor(v) { return v === "detail" ? "#recipe" : v === "form" ? "#edit" : "#list"; }
+  var importOpen = false;
+  function hashFor(v) { return v === "detail" ? "#recipe" : v === "form" ? "#edit" : v === "import" ? "#paste" : "#list"; }
   function forward(v) {
     show(v);
     try { if (location.hash !== hashFor(v)) { selfNav = true; depth++; location.hash = hashFor(v); } } catch (e) { selfNav = false; }
@@ -873,7 +910,8 @@ form { display: flex; flex-direction: column; gap: 14px; }
     } else show(v);
   }
   function route() {
-    var v = location.hash === "#recipe" ? "detail" : location.hash === "#edit" ? "form" : "list";
+    var v = location.hash === "#recipe" ? "detail" : location.hash === "#edit" ? "form" : location.hash === "#paste" ? "import" : "list";
+    if (v === "import" && !importOpen) v = "list";
     if (v === "form" && !formOpen) v = "detail";
     if (v === "detail" && !find(state.currentId)) v = "list";
     if (v !== state.view) show(v);
@@ -1042,6 +1080,7 @@ form { display: flex; flex-direction: column; gap: 14px; }
     $("f-err").hidden = true;
     $("f-save").disabled = false;
     $("f-delete").hidden = !it; $("f-delete").disabled = false;
+    $("open-import").hidden = !!it;
     forward("form");
     ["f-ing", "f-steps", "f-memo"].forEach(function (k) { autosize($(k)); });
   }
@@ -1085,6 +1124,91 @@ form { display: flex; flex-direction: column; gap: 14px; }
         });
       });
     }).catch(function () { $("f-delete").disabled = false; toast("삭제하지 못했어요. 다시 시도해 주세요."); });
+  }
+
+  /* ---------- 기본으로 들어 있는 메뉴 ---------- */
+  // 처음 한 번만 넣는다. 지운 메뉴가 되살아나지 않게 넣었다는 표시를 기기에 남긴다.
+  var PACK = "1. 달콤 간장 감자조림\n감자 2개, 간장 2T, 설탕 0.5T, 올리고당 1T, 물 150ml\n감자를 볶다가 양념을 넣고 중약불에서 자작하게 졸여주세요.\n\n2. 케첩 비엔나소시지볶음\n비엔나소시지 200g, 케첩 2T, 올리고당 1T, 간장 0.5T\n소시지를 볶다가 양념을 넣고 2~3분 볶아주세요.\n\n3. 치즈 계란말이\n계란 3개, 우유 2T, 소금 0.2T, 치즈 1장\n계란물을 얇게 부치면서 치즈를 넣고 돌돌 말아주세요.\n\n4. 간장 버터 옥수수\n옥수수 1컵, 버터 1T, 간장 0.5T, 설탕 0.5T\n버터에 옥수수를 볶다가 간장과 설탕을 넣어주세요.\n\n5. 달콤 두부구이\n두부 1모, 간장 2T, 올리고당 1T, 물 2T\n두부를 노릇하게 구운 뒤 양념을 넣고 살짝 졸여주세요.\n\n6. 햄 감자채볶음\n감자 2개, 햄 100g, 소금 0.2T, 참기름 0.5T\n감자를 먼저 볶고 햄을 넣어 함께 볶아주세요.\n\n7. 참치 계란볶음\n참치 1캔, 계란 2개, 간장 0.5T, 참기름 0.5T\n계란을 볶다가 참치와 간장을 넣고 함께 볶아주세요.\n\n8. 간장 어묵볶음\n어묵 200g, 간장 1.5T, 설탕 0.5T, 올리고당 1T, 물 3T\n어묵을 볶다가 양념을 넣고 윤기 나게 졸여주세요.\n\n9. 꿀 버터 당근볶음\n당근 1개, 버터 0.5T, 꿀 1T, 소금 한 꼬집\n당근을 부드럽게 볶은 뒤 꿀을 넣어 마무리하세요.\n\n10. 달콤 고구마조림\n고구마 2개, 간장 0.5T, 설탕 0.5T, 올리고당 1T, 물 150ml\n고구마를 익힌 뒤 양념을 넣고 자작하게 졸여주세요.\n\n11. 김자반 계란볶음\n계란 2개, 김자반 1컵, 간장 0.5T, 참기름 0.5T\n계란을 볶고 김자반과 간장을 넣어 빠르게 섞어주세요.\n\n12. 간장 버터 새우볶음\n칵테일새우 200g, 버터 1T, 간장 1T, 올리고당 0.5T\n새우를 볶다가 양념을 넣고 2분 정도 볶아주세요.\n\n13. 치즈 감자전\n감자 2개, 전분 1T, 소금 0.2T, 치즈 1장\n감자를 채 썰어 전분과 섞고 치즈를 올려 노릇하게 부쳐주세요.\n\n14. 달콤 간장 닭안심볶음\n닭안심 250g, 간장 1.5T, 올리고당 1T, 맛술 1T\n닭안심을 익힌 뒤 양념을 넣고 볶아주세요.\n\n15. 햄 계란부침\n햄 150g, 계란 2개, 밀가루 1T\n햄에 밀가루를 살짝 묻히고 계란물을 입혀 노릇하게 구워주세요.\n\n16. 간장 메추리알조림\n메추리알 20알, 간장 3T, 설탕 0.5T, 올리고당 1T, 물 200ml\n모든 재료를 넣고 중불에서 국물이 자작해질 때까지 졸여주세요.\n\n17. 참치 마요 주먹밥 반찬\n참치 1캔, 마요네즈 1T, 김가루 1컵, 참기름 0.5T\n재료를 섞어 밥과 함께 먹거나 한입 크기로 만들어주세요.\n\n18. 달콤 케첩 떡볶이\n떡 300g, 케첩 3T, 설탕 0.5T, 간장 0.5T, 물 100ml\n양념을 끓인 뒤 떡을 넣고 자작하게 볶아주세요.\n\n19. 소고기 간장볶음\n다진 소고기 200g, 간장 1.5T, 설탕 0.5T, 참기름 0.5T\n소고기를 볶다가 양념을 넣고 수분이 없어질 때까지 볶아주세요.\n\n20. 계란 간장장조림\n계란 6개, 간장 3T, 물 200ml, 설탕 0.5T, 올리고당 1T\n삶은 계란을 양념에 넣고 10분 정도 졸여주세요.\n\n21. 버터 간장 브로콜리\n브로콜리 1송이, 버터 1T, 간장 0.5T, 올리고당 0.5T\n데친 브로콜리를 버터에 볶고 양념을 넣어주세요.\n\n22. 옥수수 계란전\n옥수수 1컵, 계란 2개, 전분 1T, 소금 한 꼬집\n모두 섞어 한 숟가락씩 떠서 노릇하게 부쳐주세요.\n\n23. 달콤 간장 떡꼬치\n떡 300g, 케첩 2T, 올리고당 1T, 간장 0.5T\n구운 떡에 양념을 발라주세요.\n\n24. 치즈 햄말이\n슬라이스 햄 4장, 치즈 2장\n햄 위에 치즈를 올려 돌돌 말고 팬에 살짝 구워주세요.\n\n25. 간장 닭가슴살 야채볶음\n닭가슴살 200g, 양파 0.5개, 간장 1.5T, 올리고당 1T\n닭가슴살과 양파를 볶고 양념을 넣어주세요.\n\n26. 버터 간장 콩나물볶음\n콩나물 250g, 버터 0.5T, 간장 1T, 올리고당 0.5T\n콩나물을 볶다가 양념을 넣고 숨이 죽을 때까지 볶아주세요.\n\n27. 감자 치즈볼\n감자 2개, 치즈 2장, 전분 1T, 소금 한 꼬집\n삶은 감자를 으깨 치즈를 넣고 동그랗게 만들어 팬에 구워주세요.\n\n28. 간장 계란볶음\n계란 3개, 간장 1T, 설탕 0.5T, 참기름 0.5T\n계란을 크게 볶은 뒤 간장과 설탕을 넣어 살짝 볶아주세요.\n\n29. 달콤 닭너겟볶음\n냉동 닭너겟 200g, 케첩 2T, 올리고당 1T, 간장 0.5T\n너겟을 바삭하게 구운 뒤 양념을 넣고 빠르게 버무려주세요.\n\n30. 참기름 김 두부무침\n두부 1모, 김가루 1컵, 간장 1T, 참기름 0.5T, 깨 0.5T\n두부의 물기를 빼고 으깬 뒤 모든 재료를 넣고 가볍게 버무려주세요.";
+  var seeding = false;
+  function seedPack() {
+    var key = "baby-menu-pack1:" + (state.mode === "cloud" ? family : state.mode);
+    if (seeding || recall(key)) return;
+    var have = {}, shared = false;
+    state.items.forEach(function (x) { have[x.name] = true; if (x.id.indexOf("pack1-") === 0) shared = true; });
+    if (shared) { remember(key, "1"); return; } // 같이 쓰는 다른 기기가 이미 넣었다
+    seeding = true;
+    var base = Date.now(), rows = parseBulk(PACK);
+    rows.reduce(function (p, m, i) {
+      if (have[m.name]) return p;
+      return p.then(function () {
+        return saveItem({ id: "pack1-" + (i < 9 ? "0" : "") + (i + 1), name: m.name, stage: "유아식", ingredients: m.ingredients, steps: m.steps,
+          memo: "", fav: false, example: false, thumb: "", createdAt: base + rows.length - i });
+      });
+    }, Promise.resolve()).then(function () { seeding = false; remember(key, "1"); render(); }, function () { seeding = false; });
+  }
+
+  /* ---------- 여러 메뉴 한꺼번에 붙여넣기 ---------- */
+  // 메뉴마다 첫 줄 = 이름, 둘째 줄 = 재료(쉼표로 구분), 나머지 줄 = 만드는 법. 번호("1.")나 빈 줄로 메뉴를 나눈다.
+  var impStage = "유아식", impBusy = false;
+  function parseBulk(text) {
+    var rows = String(text || "").split(String.fromCharCode(65533)).join("").split(/\r?\n/).map(function (x) { return x.trim(); });
+    var numbered = /^\d{1,3}\s*[.)]\s*\S/, hasNum = rows.some(function (x) { return numbered.test(x); });
+    var groups = [], cur = null;
+    rows.forEach(function (x) {
+      if (hasNum ? numbered.test(x) : (!cur && x)) { cur = [x.replace(/^\d{1,3}\s*[.)]\s*/, "")]; groups.push(cur); }
+      else if (!x) { if (!hasNum) cur = null; }
+      else if (cur) cur.push(x);
+    });
+    return groups.map(function (g) {
+      return { name: g[0].slice(0, 60), ingredients: (g[1] || "").split(/\s*[,，、]\s*/).filter(Boolean).join("\n"), steps: g.slice(2).join("\n") };
+    }).filter(function (m) { return m.name; });
+  }
+  function impRows() {
+    var have = {};
+    state.items.forEach(function (x) { have[x.name] = true; });
+    return parseBulk($("imp-text").value).map(function (m) { m.dup = !!have[m.name]; have[m.name] = true; return m; });
+  }
+  function renderImpStage() {
+    $("imp-stage").replaceChildren.apply($("imp-stage"), STAGES.map(function (s) {
+      return h("button", { class: "chip" + stageCls(s.k), type: "button", "aria-pressed": String(impStage === s.k), text: s.k,
+        onclick: function () { impStage = s.k; renderImpStage(); } });
+    }));
+  }
+  function renderImport() {
+    var rows = impRows(), fresh = rows.filter(function (m) { return !m.dup; }).length;
+    $("imp-preview").hidden = !rows.length;
+    $("imp-count").textContent = "읽은 메뉴 " + rows.length + "개" + (rows.length - fresh ? " · 이미 있는 " + (rows.length - fresh) + "개는 건너뛰어요" : "");
+    $("imp-list").replaceChildren.apply($("imp-list"), rows.map(function (m) {
+      return h("li", { class: m.dup ? "dup" : "" }, h("strong", { text: m.name }),
+        h("span", { text: m.dup ? "이미 있어요" : "재료 " + lines(m.ingredients).length + "개 · 만드는 법 " + lines(m.steps).length + "줄" }));
+    }));
+    $("imp-save").disabled = !fresh || impBusy;
+    $("imp-save").textContent = fresh ? "메뉴 " + fresh + "개 추가" : "메뉴 추가";
+  }
+  function openImport() {
+    $("imp-text").value = ""; $("imp-err").hidden = true; impBusy = false;
+    renderImpStage(); renderImport();
+    swap("import");
+  }
+  function saveImport() {
+    var rows = impRows().filter(function (m) { return !m.dup; }), base = Date.now(), done = 0, btn = $("imp-save"), err = $("imp-err");
+    if (!rows.length || impBusy) return;
+    impBusy = true; btn.disabled = true; err.hidden = true;
+    rows.reduce(function (p, m, i) {
+      return p.then(function () {
+        btn.textContent = "추가하는 중… " + (i + 1) + "/" + rows.length;
+        var it = { id: newId(), name: m.name, stage: impStage, ingredients: m.ingredients, steps: m.steps, memo: "", fav: false, example: false, thumb: "",
+          createdAt: base + rows.length - i }; // 붙여넣은 순서대로 보이게
+        return saveItem(it).then(function () { putLocal(it); done++; });
+      });
+    }, Promise.resolve()).then(function () {
+      impBusy = false;
+      back("list"); toast("메뉴 " + done + "개를 추가했어요");
+    }, function () {
+      impBusy = false;
+      err.textContent = done + "개까지 추가하고 멈췄어요. 연결 상태를 확인한 뒤 다시 눌러 주세요. 이미 추가된 메뉴는 건너뛰어요."; err.hidden = false;
+      renderImport();
+    });
   }
 
   function render() {
@@ -1144,6 +1268,10 @@ form { display: flex; flex-direction: column; gap: 14px; }
   $("cancel").addEventListener("click", function () { back(state.editingId ? "detail" : "list"); });
   $("form").addEventListener("submit", submitForm);
   $("f-delete").addEventListener("click", removeMenu);
+  $("open-import").addEventListener("click", openImport);
+  $("imp-text").addEventListener("input", renderImport);
+  $("imp-cancel").addEventListener("click", function () { back("list"); });
+  $("imp-save").addEventListener("click", saveImport);
   $("f-photo").addEventListener("change", pickPhoto);
   $("f-photo-clear").addEventListener("click", function () {
     formPhoto.changed = true; formPhoto.full = ""; formPhoto.thumb = ""; showPreview("");
